@@ -1,0 +1,39 @@
+{
+	"schemaVersion": 1,
+	"id": "xplixguard-public",
+	"version": "${version}",
+	"name": "XplixGuard",
+	"description": "Protección Zero-Disk y verificación criptográfica de mods para comunidades de Minecraft.",
+	"authors": [
+		"Xplix"
+	],
+	"contact": {},
+	"license": "All-Rights-Reserved",
+	"icon": "assets/xplixguard-public/icon.png",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"xplix.adrian.XplixGuardPublic"
+		],
+		"client": [
+			"xplix.adrian.adapter.fabric.XplixGuardFabricClient"
+		],
+		"fabric-datagen": [
+			"xplix.adrian.client.XplixGuardPublicDataGenerator"
+		]
+	},
+	"mixins": [
+		"xplixguard-public.mixins.json",
+		{
+			"config": "xplixguard-public.client.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.19.3",
+		"minecraft": "~1.21.1",
+		"java": ">=21",
+		"fabric-api": "*",
+		"preloading_tricks": "*"
+	}
+}
