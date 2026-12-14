@@ -24,11 +24,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
-/**
- * Sistema de archivos 100% en memoria RAM (Zero-Disk) para montar mods descifrados.
- * Los archivos existen únicamente en arrays de bytes dentro del heap de la JVM y se
- * borran con ceros al cerrar el proceso.
- */
 public final class XplixMemoryFileSystem extends FileSystem {
     static final XplixMemoryFileSystem SHARED = new XplixMemoryFileSystem(XplixMemoryFileSystemProvider.INSTANCE);
 
@@ -57,7 +52,6 @@ public final class XplixMemoryFileSystem extends FileSystem {
         String clean = stripTrailingSlash(normalizedAbsPath);
         if ("/".equals(clean)) return;
 
-        // Asegurar todos los directorios padre
         int idx = 1;
         String parent = "/";
         while (idx <= clean.length()) {
@@ -163,8 +157,6 @@ public final class XplixMemoryFileSystem extends FileSystem {
 
     @Override
     public void close() {
-        // El sistema de archivos compartido permanece abierto durante la sesión de la JVM;
-        // la limpieza real se hace en wipeAll() al salir.
     }
 
     @Override

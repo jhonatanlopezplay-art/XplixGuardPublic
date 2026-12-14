@@ -1,0 +1,111 @@
+plugins {
+    id 'java'
+    id 'net.minecraftforge.gradle' version '6.0.54'
+}
+
+version = "${minecraft_version}-${mod_version}"
+group = mod_group_id
+
+base {
+    archivesName = 'xplixguard-forge-runtime'
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(17)
+}
+
+sourceSets {
+    // Capa PLUGIN (IModLocator + núcleo compartido xplix.adrian.core):
+    // Corre antes de cargar mods, nunca referencia clases ofuscadas de Minecraft.
+    core {
+        java {
+            srcDirs = ['../src/main/java']
+            include 'xplix/adrian/core/**'
+        }
+    }
+    locator {
+        java {
+            srcDirs = ['src/locator/java']
+        }
+        resources {
+            srcDirs = ['src/locator/resources']
+        }
+        compileClasspath += core.output + configurations.compileClasspath
+        runtimeClasspath += core.output + configurations.runtimeClasspath
+    }
+    // Capa GAME (@Mod("xplixguard") runtime cliente + servidor):
+    // Se compila contra Forge 1.20.1 (mappings oficiales) y ForgeGradle lo reobfusca a SRG.
+    main {
+        compileClasspath += core.output
+        runtimeClasspath += core.output
+    }
+}
+
+configurations {
+    coreCompileClasspath.extendsFrom(compileClasspath)
+}
+
+minecraft {
+    mappings channel: 'official', version: minecraft_version
+}
+
+dependencies {
+    minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 17
+}
+
+// 1. JAR interno del @Mod("xplixguard") (remapeado a SRG por reobfJar)
+//    Solo incluye xplix.adrian.adapter.forge.runtime.* + META-INF/mods.toml (cero split packages).
+jar {
+    archiveBaseName.set('xplixguard-forge-runtime')
+    from sourceSets.main.output
+    manifest {
+        attributes([
+                'Specification-Title'     : 'XplixGuard Runtime',
+                'Specification-Vendor'    : 'Xplix',
+                'Specification-Version'   : '1',
+                'Implementation-Title'    : 'XplixGuard Runtime',
+                'Implementation-Version'  : mod_version,
+                'Implementation-Vendor'   : 'Xplix'
+        ])
+    }
+}
+
+jar.finalizedBy('reobfJar')
+
+// 2. JAR único distribuible para mods/ de Forge 1.20.1:
+//    Contiene core + IModLocator + SPI services + el runtime JAR remapeado embebido en META-INF/.
+tasks.register('distJar', Jar) {
+    dependsOn tasks.named('reobfJar'), tasks.named('compileCoreJava'), tasks.named('compileLocatorJava'), tasks.named('processLocatorResources')
+    archiveBaseName.set('xplixguard-forge')
+    archiveVersion.set("${minecraft_version}-${mod_version}")
+    archiveClassifier.set('')
+    destinationDirectory.set(layout.buildDirectory.dir('libs'))
+
+    from sourceSets.core.output
+    from sourceSets.locator.output
+    from(tasks.named('jar').flatMap { it.archiveFile }) {
+        into 'META-INF'
+        rename { 'xplixguard-runtime.jar' }
+    }
+
+    manifest {
+        attributes([
+                'Specification-Title'     : 'XplixGuard',
+                'Specification-Vendor'    : 'Xplix',
+                'Specification-Version'   : '1',
+                'Implementation-Title'    : 'XplixGuard Forge',
+                'Implementation-Version'  : mod_version,
+                'Implementation-Vendor'   : 'Xplix',
+                'Automatic-Module-Name'   : 'xplixguard.locator'
+        ])
+    }
+}
+
+tasks.named('build') {
+    dependsOn tasks.named('distJar')
+}

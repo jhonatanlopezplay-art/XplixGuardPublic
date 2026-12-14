@@ -80,6 +80,82 @@ tasks.jar {
 	}
 }
 
+// JAR universal único (Fabric 1.21.1 + Forge 1.20.1 + NeoForge 1.21.1):
+// Requiere haber compilado antes los subproyectos `forge/` y `neoforge/` (o usar ./build-universal.sh).
+tasks.register<Jar>("universalJar") {
+	dependsOn(tasks.named("remapJar"))
+	archiveBaseName.set("xplixguard-universal")
+	archiveVersion.set(project.version.toString())
+	archiveClassifier.set("")
+	destinationDirectory.set(layout.buildDirectory.dir("libs"))
+	duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+	val modVer = project.version.toString()
+	val forgeCoreClasses = file("forge/build/classes/java/core")
+	val forgeLocatorClasses = file("forge/build/classes/java/locator")
+	val forgeLocatorResources = file("forge/build/resources/locator")
+	val forgeRuntimeJar = file("forge/build/libs/xplixguard-forge-runtime-1.20.1-${modVer}.jar")
+
+	val neoLocatorClasses = file("neoforge/build/classes/java/locator")
+	val neoLocatorResources = file("neoforge/build/resources/locator")
+	val neoRuntimeJar = file("neoforge/build/libs/xplixguard-neoforge-runtime-1.21.1-${modVer}.jar")
+
+	doFirst {
+		val required = listOf(
+			forgeCoreClasses, forgeLocatorClasses, forgeLocatorResources, forgeRuntimeJar,
+			neoLocatorClasses, neoLocatorResources, neoRuntimeJar
+		)
+		val missing = required.filter { !it.exists() }
+		if (missing.isNotEmpty()) {
+			throw GradleException(
+				"Faltan artefactos de Forge/NeoForge para armar el JAR universal: ${missing.joinToString { it.path }}. " +
+					"Ejecutá primero los builds de forge/ y neoforge/ (o ./build-universal.sh)."
+			)
+		}
+	}
+
+	// 1. Núcleo compartido compilado en Java 17 (compatible con Java 17 en Forge 1.20.1 y Java 21 en Fabric/NeoForge 1.21.1)
+	from(forgeCoreClasses)
+
+	// 2. Locator + servicios SPI de Forge 1.20.1 y NeoForge 1.21.1
+	from(forgeLocatorClasses)
+	from(forgeLocatorResources)
+	from(neoLocatorClasses)
+	from(neoLocatorResources)
+
+	// 3. Runtimes embebidos (montados en RAM por su respectivo locator, cero split-packages JPMS)
+	from(forgeRuntimeJar) {
+		into("META-INF")
+		rename { "xplixguard-forge-runtime.jar" }
+	}
+	from(neoRuntimeJar) {
+		into("META-INF")
+		rename { "xplixguard-neoforge-runtime.jar" }
+	}
+
+	// 4. Adaptador Fabric 1.21.1 remapeado a Intermediary + fabric.mod.json + mixins + PreloadingEntrypoint SPI
+	val fabricJar = tasks.named("remapJar").map { it.outputs.files.singleFile }
+	from(fabricJar.map { zipTree(it) }) {
+		exclude("xplix/adrian/core/**")
+		exclude("META-INF/MANIFEST.MF")
+		exclude("META-INF/services/java.*")
+	}
+
+	manifest {
+		attributes(
+			mapOf(
+				"Specification-Title" to "XplixGuard Universal",
+				"Specification-Vendor" to "Xplix",
+				"Specification-Version" to "1",
+				"Implementation-Title" to "XplixGuard Universal (Fabric 1.21.1 / Forge 1.20.1 / NeoForge 1.21.1)",
+				"Implementation-Version" to modVer,
+				"Implementation-Vendor" to "Xplix",
+				"Automatic-Module-Name" to "xplixguard.universal"
+			)
+		)
+	}
+}
+
 // configure the maven publication
 publishing {
 	publications {

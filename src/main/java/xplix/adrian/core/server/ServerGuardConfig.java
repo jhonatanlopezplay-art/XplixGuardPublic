@@ -12,11 +12,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 
-/**
- * Configuración lado servidor de Minecraft ({@code <serverDir>/config/xplixguard-server.json}).
- * Permite exigir que todo jugador que entre al servidor tenga una sesión activa y verificada
- * de XplixGuard (validada criptográficamente contra el Worker en {@code POST /api/v2/verify-login}).
- */
 public record ServerGuardConfig(
         boolean enabled,
         String apiBase,

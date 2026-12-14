@@ -3,6 +3,7 @@ package xplix.adrian.core.memory;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.net.URI;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.AccessDeniedException;
@@ -26,22 +27,62 @@ import java.nio.file.attribute.FileAttributeView;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.spi.FileSystemProvider;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * {@link FileSystemProvider} NIO para el esquema {@code xplixmem://}.
- * Registrado vía {@code META-INF/services/java.nio.file.spi.FileSystemProvider}.
- */
 public final class XplixMemoryFileSystemProvider extends FileSystemProvider {
     public static final String SCHEME = "xplixmem";
     static final XplixMemoryFileSystemProvider INSTANCE = new XplixMemoryFileSystemProvider();
 
     public XplixMemoryFileSystemProvider() {
-        // Constructor público sin argumentos requerido por ServiceLoader
+    }
+
+    public static synchronized boolean ensureInstalled() {
+        try {
+            List<FileSystemProvider> current = FileSystemProvider.installedProviders();
+            for (FileSystemProvider p : current) {
+                if (SCHEME.equalsIgnoreCase(p.getScheme())) {
+                    return true;
+                }
+            }
+
+            List<FileSystemProvider> updated = new ArrayList<>(current.size() + 1);
+            updated.addAll(current);
+            updated.add(INSTANCE);
+            List<FileSystemProvider> immutable = Collections.unmodifiableList(updated);
+
+            Field field = FileSystemProvider.class.getDeclaredField("installedProviders");
+            try {
+                field.setAccessible(true);
+                field.set(null, immutable);
+                return isSchemeInstalled();
+            } catch (Throwable reflectionDenied) {
+                Class<?> unsafeClass = Class.forName("sun.misc.Unsafe");
+                Field theUnsafeField = unsafeClass.getDeclaredField("theUnsafe");
+                theUnsafeField.setAccessible(true);
+                Object unsafe = theUnsafeField.get(null);
+                Object base = unsafeClass.getMethod("staticFieldBase", Field.class).invoke(unsafe, field);
+                long offset = (Long) unsafeClass.getMethod("staticFieldOffset", Field.class).invoke(unsafe, field);
+                unsafeClass.getMethod("putObjectVolatile", Object.class, long.class, Object.class)
+                        .invoke(unsafe, base, offset, immutable);
+                return isSchemeInstalled();
+            }
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isSchemeInstalled() {
+        for (FileSystemProvider p : FileSystemProvider.installedProviders()) {
+            if (SCHEME.equalsIgnoreCase(p.getScheme())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -106,7 +147,6 @@ public final class XplixMemoryFileSystemProvider extends FileSystemProvider {
     public DirectoryStream<Path> newDirectoryStream(Path dir, DirectoryStream.Filter<? super Path> filter) throws IOException {
         XplixMemoryPath mp = toMemoryPath(dir);
         String abs = mp.toNormalizedAbsoluteString();
-        // Stealth lock: impedir enumeración de raíces opacas montadas en la bóveda
         if ("/".equals(abs) || "/m".equals(abs)) {
             throw new AccessDeniedException(abs);
         }

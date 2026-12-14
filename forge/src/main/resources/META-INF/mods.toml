@@ -1,0 +1,26 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="All-Rights-Reserved"
+
+[[mods]]
+modId="xplixguard"
+version="1.0.0"
+displayName="XplixGuard"
+authors="Xplix"
+description='''
+Protección Zero-Disk y verificación criptográfica de mods para comunidades de Minecraft.
+'''
+
+[[dependencies.xplixguard]]
+    modId="forge"
+    mandatory=true
+    versionRange="[47,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.xplixguard]]
+    modId="minecraft"
+    mandatory=true
+    versionRange="[1.20.1,1.21)"
+    ordering="NONE"
+    side="BOTH"

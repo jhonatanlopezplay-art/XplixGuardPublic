@@ -23,15 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-/**
- * Bóveda de mods 100% en memoria RAM (Zero-Disk).
- *
- * Recibe los bytes descifrados y verificados de un mod (.jar), los descomprime
- * exclusivamente dentro de {@link XplixMemoryFileSystem} bajo identificadores opacos,
- * desempaqueta recursivamente librerías Jar-in-Jar (para compatibilidad total con
- * {@code ModDiscoverer.computeDir} de Fabric) y mantiene la lista inmutable de raíces
- * autorizadas para validación en tiempo de ejecución.
- */
+
 public final class InMemoryModVault {
     private static final Gson GSON = new Gson();
     private static final SecureRandom RNG = new SecureRandom();
@@ -45,7 +37,16 @@ public final class InMemoryModVault {
     private InMemoryModVault() {}
 
     public static void initialize() throws IOException {
-        XplixMemoryUrlStreamHandler.ensureRegistered();
+        initialize(true);
+    }
+
+    public static void initialize(boolean requireUrlProtocol) throws IOException {
+        XplixMemoryFileSystemProvider.ensureInstalled();
+        if (requireUrlProtocol) {
+            XplixMemoryUrlStreamHandler.ensureRegistered();
+        } else {
+            XplixMemoryUrlStreamHandler.tryRegister();
+        }
         if (SHUTDOWN_HOOK_REGISTERED.compareAndSet(false, true)) {
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 AUTHORIZED_ROOTS.clear();
@@ -54,12 +55,8 @@ public final class InMemoryModVault {
         }
     }
 
-    /**
-     * Monta un JAR ya verificado en RAM (incluyendo sus JARs anidados de {@code fabric.mod.json}).
-     * Devuelve todas las rutas de directorio virtuales que deben entregarse al loader.
-     */
     public static List<Path> mountJarBytes(byte[] jarBytes) throws IOException {
-        initialize();
+        initialize(false);
         List<Path> mountedRoots = new ArrayList<>();
         mountRecursive(jarBytes, null, 0, mountedRoots);
         return Collections.unmodifiableList(mountedRoots);
@@ -112,8 +109,6 @@ public final class InMemoryModVault {
             }
         }
 
-        // Si es un JAR anidado de librería sin fabric.mod.json, sintetizamos metadata mínima
-        // equivalente a la que genera Fabric Loader para nested libraries.
         String metadataPath = rootStr + "/fabric.mod.json";
         byte[] metadataBytes = fs.getFileBytes(metadataPath);
         if (metadataBytes == null && syntheticFallbackId != null) {
@@ -133,10 +128,58 @@ public final class InMemoryModVault {
         AUTHORIZED_ROOTS.add(rootPath);
         mountedRoots.add(rootPath);
 
-        // Desempaquetar JARs anidados declarados en fabric.mod.json -> "jars"
         if (metadataBytes != null) {
             unpackNestedFabricJars(fs, rootStr, metadataBytes, depth, mountedRoots);
         }
+        unpackNestedForgeJarJars(fs, rootStr, depth, mountedRoots);
+    }
+
+    private static void unpackNestedForgeJarJars(
+            XplixMemoryFileSystem fs,
+            String rootStr,
+            int depth,
+            List<Path> mountedRoots
+    ) {
+        String jarJarMetaPath = rootStr + "/META-INF/jarjar/metadata.json";
+        byte[] jarJarMetaBytes = fs.getFileBytes(jarJarMetaPath);
+        if (jarJarMetaBytes == null) {
+            return;
+        }
+
+        JsonObject meta;
+        try {
+            meta = GSON.fromJson(new String(jarJarMetaBytes, StandardCharsets.UTF_8), JsonObject.class);
+        } catch (Exception e) {
+            return;
+        }
+        if (meta == null || !meta.has("jars") || !meta.get("jars").isJsonArray()) {
+            return;
+        }
+
+        JsonArray jars = meta.getAsJsonArray("jars");
+        for (JsonElement elem : jars) {
+            if (!elem.isJsonObject()) continue;
+            JsonObject jarObj = elem.getAsJsonObject();
+            if (!jarObj.has("path") || !jarObj.get("path").isJsonPrimitive()) continue;
+
+            String nestedRel = sanitizeZipEntryName(jarObj.get("path").getAsString());
+            if (nestedRel == null || nestedRel.isEmpty()) continue;
+
+            String nestedFullPath = rootStr + "/" + nestedRel;
+            byte[] nestedBytes = fs.getFileBytes(nestedFullPath);
+            if (nestedBytes == null) continue;
+
+            byte[] copy = nestedBytes.clone();
+            fs.removeFile(nestedFullPath);
+            try {
+                mountRecursive(copy, null, depth + 1, mountedRoots);
+            } catch (IOException e) {
+                GuardLog.warn("No se pudo montar un JAR anidado (JarJar) en memoria.");
+            } finally {
+                GuardCrypto.wipe(copy);
+            }
+        }
+        fs.removeFile(jarJarMetaPath);
     }
 
     private static void unpackNestedFabricJars(
@@ -171,7 +214,6 @@ public final class InMemoryModVault {
             if (nestedBytes == null) continue;
 
             byte[] copy = nestedBytes.clone();
-            // Liberar el blob .jar duplicado del contenedor padre en RAM
             fs.removeFile(nestedFullPath);
             try {
                 String fallbackId = deriveSyntheticModId(nestedRel, idx++);
@@ -224,13 +266,9 @@ public final class InMemoryModVault {
     private static String nextOpaqueId() {
         byte[] rnd = new byte[8];
         RNG.nextBytes(rnd);
-        return HexFormat.of().formatHex(rnd);
+        return "m" + HexFormat.of().formatHex(rnd);
     }
 
-    /**
-     * Verifica cripto-estructuralmente que un {@link Path} de origen pertenezca exclusivamente
-     * a nuestra bóveda en RAM y a una raíz registrada por XplixGuard tras pasar validación.
-     */
     public static boolean isAuthorizedOrigin(Path originPath) {
         if (originPath == null) return false;
         if (originPath.getFileSystem() != XplixMemoryFileSystem.shared()) {
@@ -252,9 +290,6 @@ public final class InMemoryModVault {
         return Collections.unmodifiableSet(AUTHORIZED_ROOTS);
     }
 
-    /**
-     * Limpia el registro y borra el contenido de la bóveda en RAM (útil en tests y cierre).
-     */
     public static void wipeAndReset() {
         AUTHORIZED_ROOTS.clear();
         XplixMemoryFileSystem.shared().wipeAll();

@@ -12,10 +12,6 @@ import xplix.adrian.core.net.GuardManifest;
 import java.net.URI;
 import java.util.List;
 
-/**
- * Pantalla nativa de Minecraft (CAPA C) mostrada cuando el heartbeat o el watchdog
- * cierran la sesión mientras el jugador está in-game, evitando un cierre brusco sin aviso.
- */
 public final class XplixGuardAlertScreen extends Screen {
     private static final int AUTO_EXIT_SECONDS = 15;
 
@@ -87,7 +83,6 @@ public final class XplixGuardAlertScreen extends Screen {
 
     @Override
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
-        // Fondo oscuro traslúcido
         context.fill(0, 0, this.width, this.height, 0xE6080C16);
 
         int cardW = 340;
@@ -95,12 +90,10 @@ public final class XplixGuardAlertScreen extends Screen {
         int cardX = (this.width - cardW) / 2;
         int cardY = (this.height - cardH) / 2;
 
-        // Tarjeta oscura principal + borde sutil + barra superior de estado
         context.fill(cardX, cardY, cardX + cardW, cardY + cardH, 0xF5111827);
         context.fill(cardX, cardY, cardX + cardW, cardY + 3, accentArgb);
         drawBorder(context, cardX, cardY, cardW, cardH, 0x33FFFFFF);
 
-        // Etiqueta superior de marca
         context.drawTextWithShadow(
                 this.textRenderer,
                 Text.literal(brandName + "  •  XplixGuard"),
@@ -109,7 +102,6 @@ public final class XplixGuardAlertScreen extends Screen {
                 0xFF94A3B8
         );
 
-        // Título de alerta
         context.drawTextWithShadow(
                 this.textRenderer,
                 Text.literal(headerTitle),
@@ -118,10 +110,8 @@ public final class XplixGuardAlertScreen extends Screen {
                 0xFFF8FAFC
         );
 
-        // Línea separadora
         context.fill(cardX + 18, cardY + 48, cardX + cardW - 18, cardY + 49, 0x22FFFFFF);
 
-        // Motivo con ajuste automático de línea
         List<OrderedText> lines = this.textRenderer.wrapLines(Text.literal(reason), cardW - 36);
         int textY = cardY + 60;
         int maxLines = Math.min(lines.size(), 6);
@@ -130,7 +120,6 @@ public final class XplixGuardAlertScreen extends Screen {
             textY += 12;
         }
 
-        // Cuenta regresiva
         int rem = remainingSeconds();
         String countdown = "Cerrando automáticamente en " + rem + "s...";
         int cw = this.textRenderer.getWidth(countdown);

@@ -42,10 +42,6 @@ import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 
-/**
- * Splash Preloader minimalista y plano (loader-agnóstico — CAPA C).
- * Diseño sobrio sin degradados, pocos colores y un ícono central grande flotante.
- */
 public final class GuardSplashScreen implements GuardProgressListener {
     private static final int WIDTH = 400;
     private static final int HEIGHT = 270;
@@ -53,7 +49,6 @@ public final class GuardSplashScreen implements GuardProgressListener {
     private static final int ICON_SIZE = 84;
     private static final int ICON_ARC = 18;
 
-    // Paleta plana minimalista (pocos colores, cero degradados)
     private static final Color BG_SURFACE = new Color(0x12, 0x14, 0x18);
     private static final Color CARD_SURFACE = new Color(0x18, 0x1B, 0x21);
     private static final Color BORDER_SUBTLE = new Color(0x26, 0x2A, 0x33);
@@ -171,7 +166,6 @@ public final class GuardSplashScreen implements GuardProgressListener {
         this.modalOverlay.setBorder(new EmptyBorder(20, 20, 20, 20));
         this.canvas.add(this.modalOverlay, BorderLayout.CENTER);
 
-        // Permitir arrastrar la ventana sin bordes
         this.canvas.addMouseListener(new MouseAdapter() {
             @Override
             public void mousePressed(MouseEvent e) {
@@ -461,16 +455,13 @@ public final class GuardSplashScreen implements GuardProgressListener {
             int h = getHeight();
             Color accent = accentColor;
 
-            // 1. Fondo plano sólido (sin degradados ni brillos)
             g2.setColor(BG_SURFACE);
             g2.fillRect(0, 0, w, h);
 
-            // 2. Ícono grande centrado con flotación suave (±3 px)
             double floatOffset = Math.sin(animTick) * 3.0;
             int iconX = (w - ICON_SIZE) / 2;
             int iconY = 34 + (int) Math.round(floatOffset);
 
-            // Sombra plana sutil debajo del ícono flotante
             int shadowW = (int) Math.round(54 - floatOffset * 1.4);
             int shadowX = (w - shadowW) / 2;
             g2.setColor(new Color(0, 0, 0, 75));
@@ -483,17 +474,14 @@ public final class GuardSplashScreen implements GuardProgressListener {
                 drawMinimalShieldIcon(g2, iconX, iconY, ICON_SIZE, accent);
             }
 
-            // 3. Nombre de marca centrado
             g2.setColor(TEXT_PRIMARY);
             g2.setFont(modernFont(Font.BOLD, 17f));
             drawCenteredString(g2, brandName, w, 158);
 
-            // 4. Estado actual centrado
             g2.setColor(TEXT_SECONDARY);
             g2.setFont(modernFont(Font.PLAIN, 12f));
             drawCenteredString(g2, statusText, w, 180);
 
-            // 5. Detalle secundario centrado
             g2.setColor(TEXT_MUTED);
             g2.setFont(modernFont(Font.PLAIN, 11f));
             String footerDetail = targetProgress >= 0
@@ -501,7 +489,6 @@ public final class GuardSplashScreen implements GuardProgressListener {
                     : detailText;
             drawCenteredString(g2, footerDetail, w, 198);
 
-            // 6. Barra de progreso delgada y plana (sin degradado)
             int padX = 36;
             int barW = w - padX * 2;
             int barH = 4;
@@ -521,7 +508,6 @@ public final class GuardSplashScreen implements GuardProgressListener {
                 g2.fillRoundRect(padX, barY, Math.min(barW, fillW), barH, barH, barH);
             }
 
-            // 7. Borde plano sutil de 1px
             g2.setColor(BORDER_SUBTLE);
             g2.setStroke(new BasicStroke(1f));
             g2.drawRoundRect(0, 0, w - 1, h - 1, CORNER_ARC, CORNER_ARC);
@@ -530,14 +516,12 @@ public final class GuardSplashScreen implements GuardProgressListener {
         }
 
         private void drawFloatingImageIcon(Graphics2D g2, BufferedImage img, int x, int y, int size) {
-            // Contenedor plano sutil detrás del ícono
             g2.setColor(CARD_SURFACE);
             g2.fillRoundRect(x, y, size, size, ICON_ARC, ICON_ARC);
 
             Shape oldClip = g2.getClip();
             g2.setClip(new RoundRectangle2D.Double(x, y, size, size, ICON_ARC, ICON_ARC));
 
-            // Escala cover limpia centrada dentro del cuadrado
             double ratio = (double) img.getWidth() / img.getHeight();
             int drawW, drawH, dx, dy;
             if (ratio > 1.0) {

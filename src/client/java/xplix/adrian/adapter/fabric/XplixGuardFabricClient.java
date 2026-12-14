@@ -40,16 +40,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-/**
- * Adaptador de runtime cliente para Fabric 1.21.1 (CAPA A + CAPA B + CAPA C):
- * <ul>
- *   <li>Verifica mods contra raíces de confianza y {@link InMemoryModVault}.</li>
- *   <li>Muestra modales estilizados del Splash durante el arranque (con botón "Abrir carpeta mods").</li>
- *   <li>Ejecuta watchdog periódico + heartbeat v2 y muestra {@link XplixGuardAlertScreen} nativa in-game al revocar sesión.</li>
- *   <li>Responde desafíos criptográficos de servidores Minecraft protegidos ({@link XplixGuardFabricServer#AUTH_CHANNEL}).</li>
- *   <li>Sincroniza resourcepacks con caché por hash y notificación {@link SystemToast}.</li>
- * </ul>
- */
 public final class XplixGuardFabricClient implements ClientModInitializer {
     private static final int MAX_CONSECUTIVE_HEARTBEAT_FAILURES = 3;
     private static final AtomicBoolean ALERT_TRIGGERED = new AtomicBoolean(false);
@@ -375,9 +365,6 @@ public final class XplixGuardFabricClient implements ClientModInitializer {
         }, seconds, seconds, TimeUnit.SECONDS);
     }
 
-    /**
-     * Cierre elegante durante la fase de inicialización (antes de entrar al juego) usando el modal estilizado del Splash.
-     */
     private void failStartup(String message, GuardManifest.BrandingInfo branding, boolean offerOpenModsFolder) {
         GuardLog.error(message);
         InMemoryModVault.wipeAndReset();
@@ -419,10 +406,6 @@ public final class XplixGuardFabricClient implements ClientModInitializer {
         System.exit(1);
     }
 
-    /**
-     * Cierre elegante mientras el jugador ya está dentro de Minecraft: desconecta del mundo,
-     * limpia la bóveda en RAM y muestra la pantalla nativa {@link XplixGuardAlertScreen}.
-     */
     private void triggerInGameAlert(
             String title,
             String reason,

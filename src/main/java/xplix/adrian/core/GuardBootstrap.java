@@ -27,16 +27,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
-/**
- * Orquestador central de arranque (loader-agnóstico) para CAPA A + CAPA B + CAPA C:
- * <ul>
- *   <li>Muestra el Splash Preloader moderno ({@link GuardSplashScreen}) con branding y progreso en tiempo real.</li>
- *   <li>Ejecuta Protocolo v2 (Challenge-Response + PoW + HMAC sin pack_token en red + ECDH + Ed25519).</li>
- *   <li>Valida entorno JVM (anti-debug / anti-javaagent / anti-ptrace) antes de descargar mods.</li>
- *   <li>Descarga en paralelo, descifra streaming XPG1 en RAM, verifica SHA-512 y monta en {@link InMemoryModVault}.</li>
- *   <li>Si ocurre un error de red en precarga, ofrece botón interactivo "Reintentar" directamente en el splash.</li>
- * </ul>
- */
+
 public final class GuardBootstrap {
     private static final int MAX_PARALLEL_DOWNLOADS = 4;
     private static volatile BootstrapResult lastResult = null;
@@ -104,7 +95,6 @@ public final class GuardBootstrap {
                     return lastResult;
                 }
 
-                // Si hubo error de red y tenemos splash interactivo, permitimos reintentar ahí mismo
                 if (attempt.status() == Status.FAILED_NETWORK && splash != null) {
                     boolean strict = attempt.manifest() == null || attempt.manifest().strictOnline();
                     if (!strict) {
@@ -167,7 +157,8 @@ public final class GuardBootstrap {
         progress.onDetail("Zero-Disk • Sin archivos temporales en disco");
 
         try {
-            InMemoryModVault.initialize();
+            boolean requireUrlProtocol = "fabric".equalsIgnoreCase(loaderName);
+            InMemoryModVault.initialize(requireUrlProtocol);
         } catch (IOException e) {
             String msg = "No se pudo inicializar la bóveda en memoria de XplixGuard.";
             GuardLog.error(msg);

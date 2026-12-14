@@ -2,9 +2,6 @@ package xplix.adrian.core.net;
 
 import java.util.List;
 
-/**
- * Manifest tipado devuelto por {@code POST /api/v2/manifest}.
- */
 public record GuardManifest(
         boolean enabled,
         boolean strictOnline,

@@ -6,14 +6,11 @@ import settingdust.preloading_tricks.api.PreloadingEntrypoint;
 import settingdust.preloading_tricks.api.PreloadingTricksCallbacks;
 import xplix.adrian.core.GuardBootstrap;
 import xplix.adrian.core.logging.GuardLog;
+import xplix.adrian.core.memory.InMemoryModVault;
 
 import java.nio.file.Path;
 
-/**
- * Adaptador de precarga para Fabric (vía PreloadingTricks).
- * Toda la lógica criptográfica y de bóveda en memoria vive en {@code xplix.adrian.core},
- * dejando este adaptador liviano para poder replicarlo en Forge y NeoForge.
- */
+
 public final class XplixGuardFabricPreload implements PreloadingEntrypoint {
 
     public XplixGuardFabricPreload() {
@@ -29,6 +26,13 @@ public final class XplixGuardFabricPreload implements PreloadingEntrypoint {
                     .orElse("unknown");
 
             GuardBootstrap.BootstrapResult result = GuardBootstrap.runPreload(gameDir, "fabric", mcVersion);
+            if (result.modalAlreadyHandled() && (result.status() == GuardBootstrap.Status.FAILED_FATAL
+                    || (result.status() == GuardBootstrap.Status.FAILED_NETWORK
+                    && (result.manifest() == null || result.manifest().strictOnline())))) {
+                InMemoryModVault.wipeAndReset();
+                System.exit(1);
+                return;
+            }
             if (result.status() == GuardBootstrap.Status.READY && !result.mountedPaths().isEmpty()) {
                 manager.addAll(result.mountedPaths());
                 GuardLog.info("Candidatos en memoria registrados en Fabric (" + result.mountedPaths().size() + ").");

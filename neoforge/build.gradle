@@ -1,0 +1,107 @@
+plugins {
+    id 'java'
+    id 'net.neoforged.moddev' version '2.0.149'
+}
+
+version = "${minecraft_version}-${mod_version}"
+group = mod_group_id
+
+base {
+    archivesName = 'xplixguard-neoforge-runtime'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+
+neoForge {
+    version = neoforge_version
+}
+
+sourceSets {
+    // Capa PLUGIN/SERVICE (IModFileCandidateLocator + núcleo compartido xplix.adrian.core):
+    // Corre antes de cargar mods en el SERVICE layer, sin split-packages con el GAME layer.
+    core {
+        java {
+            srcDirs = ['../src/main/java']
+            include 'xplix/adrian/core/**'
+        }
+    }
+    locator {
+        java {
+            srcDirs = ['src/locator/java']
+        }
+        resources {
+            srcDirs = ['src/locator/resources']
+        }
+        compileClasspath += core.output + configurations.compileClasspath
+        runtimeClasspath += core.output + configurations.runtimeClasspath
+    }
+    // Capa GAME (@Mod("xplixguard") runtime cliente + servidor):
+    // Usa mappings oficiales nativos de NeoForge 1.21.1 (sin SRG).
+    main {
+        compileClasspath += core.output
+        runtimeClasspath += core.output
+    }
+}
+
+configurations {
+    coreCompileClasspath.extendsFrom(compileClasspath)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+// 1. JAR interno del @Mod("xplixguard") para la capa GAME (montado en RAM por XplixGuardNeoForgeLocator).
+//    Solo contiene xplix.adrian.adapter.neoforge.runtime.* + META-INF/neoforge.mods.toml (cero split packages).
+tasks.named('jar', Jar) {
+    archiveBaseName.set('xplixguard-neoforge-runtime')
+    from sourceSets.main.output
+    manifest {
+        attributes([
+                'Specification-Title'    : 'XplixGuard Runtime',
+                'Specification-Vendor'   : 'Xplix',
+                'Specification-Version'  : '1',
+                'Implementation-Title'   : 'XplixGuard NeoForge Runtime',
+                'Implementation-Version' : mod_version,
+                'Implementation-Vendor'  : 'Xplix'
+        ])
+    }
+}
+
+// 2. JAR único distribuible para mods/ de NeoForge 1.21.1:
+//    Contiene core + IModFileCandidateLocator + SPI services + el runtime JAR embebido en META-INF/.
+tasks.register('distJar', Jar) {
+    dependsOn tasks.named('jar'), tasks.named('compileCoreJava'), tasks.named('compileLocatorJava'), tasks.named('processLocatorResources')
+    archiveBaseName.set('xplixguard-neoforge')
+    archiveVersion.set("${minecraft_version}-${mod_version}")
+    archiveClassifier.set('')
+    destinationDirectory.set(layout.buildDirectory.dir('libs'))
+
+    from sourceSets.core.output
+    from sourceSets.locator.output
+    from(tasks.named('jar').flatMap { it.archiveFile }) {
+        into 'META-INF'
+        rename { 'xplixguard-runtime.jar' }
+    }
+
+    manifest {
+        attributes([
+                'Specification-Title'    : 'XplixGuard',
+                'Specification-Vendor'   : 'Xplix',
+                'Specification-Version'  : '1',
+                'Implementation-Title'   : 'XplixGuard NeoForge',
+                'Implementation-Version' : mod_version,
+                'Implementation-Vendor'  : 'Xplix',
+                'FMLModType'             : 'LIBRARY',
+                'Automatic-Module-Name'  : 'xplixguard.neoforge.locator'
+        ])
+    }
+}
+
+tasks.named('build') {
+    dependsOn tasks.named('distJar')
+}

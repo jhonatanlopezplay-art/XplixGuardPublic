@@ -18,11 +18,6 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Objects;
 
-/**
- * Implementación completa de {@link Path} respaldada por {@link XplixMemoryFileSystem}.
- * Genera URIs {@code xplixmem:///...} con barra final para directorios, de modo que
- * {@code URLClassLoader} / {@code KnotClassLoader} resuelva clases y recursos directo desde RAM.
- */
 public final class XplixMemoryPath implements Path {
     private final XplixMemoryFileSystem fs;
     private final boolean absolute;

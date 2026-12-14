@@ -15,17 +15,19 @@ import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * {@link URLStreamHandler} para {@code xplixmem://} que permite a {@code URLClassLoader}
- * y {@code KnotClassLoader} cargar clases y recursos directamente desde la memoria RAM.
- */
 public final class XplixMemoryUrlStreamHandler extends URLStreamHandler {
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
 
     public static void ensureRegistered() throws IOException {
+        if (!tryRegister()) {
+            throw new IOException("No se pudo registrar el protocolo en memoria xplixmem:// en esta JVM.");
+        }
+    }
+
+    public static boolean tryRegister() {
         if (canResolveScheme()) {
             REGISTERED.set(true);
-            return;
+            return true;
         }
         if (REGISTERED.compareAndSet(false, true)) {
             try {
@@ -35,12 +37,10 @@ public final class XplixMemoryUrlStreamHandler extends URLStreamHandler {
                                 : null
                 );
             } catch (Error e) {
-                GuardLog.warn("URLStreamHandlerFactory ya estaba registrada por otro componente.");
+                GuardLog.debug("URLStreamHandlerFactory ya registrada por el loader; usando NIO puro.");
             }
         }
-        if (!canResolveScheme()) {
-            throw new IOException("No se pudo registrar el protocolo en memoria xplixmem:// en esta JVM.");
-        }
+        return canResolveScheme();
     }
 
     private static boolean canResolveScheme() {

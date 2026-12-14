@@ -56,6 +56,12 @@ public final class GuardCrypto {
             agreement.init(clientPrivateKey);
             agreement.doPhase(serverPub, true);
             sharedSecret = agreement.generateSecret();
+            if (sharedSecret.length < 32) {
+                byte[] padded = new byte[32];
+                System.arraycopy(sharedSecret, 0, padded, 32 - sharedSecret.length, sharedSecret.length);
+                wipe(sharedSecret);
+                sharedSecret = padded;
+            }
 
             byte[] info = ("XplixGuard-v1:" + instanceId + ":" + sessionId).getBytes(StandardCharsets.UTF_8);
             derived = hkdfSha256(sharedSecret, salt, info, AES_KEY_BYTES);

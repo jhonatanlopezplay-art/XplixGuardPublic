@@ -1,6 +1,7 @@
 package xplix.adrian.core.security;
 
 import xplix.adrian.core.crypto.GuardCrypto;
+import xplix.adrian.core.logging.GuardLog;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -13,23 +14,25 @@ import java.nio.file.Path;
 import java.security.CodeSource;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Enumeration;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.jar.Attributes;
+import java.util.jar.Manifest;
+import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
-/**
- * Endurecimiento de entorno JVM y atestación de cliente (CAPA B):
- * <ul>
- *   <li>Detección de flags de debug/dumping ({@code -agentlib:jdwp}, {@code -Xrunjdwp}, {@code -Xdebug}, {@code -agentpath:}, {@code -javaagent:}).</li>
- *   <li>Detección de hilos JDWP activos y adjunción de depuradores/ptrace en Linux ({@code /proc/self/status -> TracerPid}).</li>
- *   <li>Cálculo SHA-256 del propio JAR de XplixGuard (auto-integridad).</li>
- *   <li>Fingerprint de dispositivo 100% irreversible (SHA-256 con sal por instancia, sin PII).</li>
- *   <li>Resolvedor rápido de Proof-of-Work SHA-256 para el desafío v2.</li>
- * </ul>
- */
 public final class RuntimeGuard {
+    private static final Pattern THESEUS_JAR_NAME = Pattern.compile("^theseus(-[0-9a-f]{7,64})?\\.jar$");
+    private static final String THESEUS_MAIN_CLASS = "com.modrinth.theseus.MinecraftLaunch";
+    private static final String THESEUS_PREMAIN_CLASS = "com.modrinth.theseus.agent.TheseusAgent";
+    private static final long MAX_THESEUS_JAR_BYTES = 10L * 1024L * 1024L;
+    private static final int MAX_THESEUS_JAR_ENTRIES = 4000;
+
     private static final Set<String> SUSPICIOUS_THREAD_PREFIXES = Set.of(
             "JDWP Transport Listener",
             "JDWP Event Helper Thread",
@@ -38,13 +41,6 @@ public final class RuntimeGuard {
 
     private RuntimeGuard() {}
 
-    /**
-     * Inspecciona el entorno JVM en busca de depuradores, agentes de volcado o ptrace.
-     *
-     * @param allowDebug      true solo si el panel de la instancia autorizó depuración explícitamente
-     * @param allowJavaAgents true solo si el panel autorizó {@code -javaagent} (p. ej. authlib-injector)
-     * @return mensaje descriptivo si se detecta una violación; {@link Optional#empty()} si el entorno está limpio
-     */
     public static Optional<String> inspectEnvironment(boolean allowDebug, boolean allowJavaAgents) {
         if (!allowDebug) {
             Optional<String> argIssue = checkJvmArguments(false, allowJavaAgents);
@@ -62,9 +58,6 @@ public final class RuntimeGuard {
         return Optional.empty();
     }
 
-    /**
-     * Comprobación liviana pensada para ejecutarse periódicamente en runtime (watchdog).
-     */
     public static Optional<String> inspectRuntimeTampering(boolean allowDebug) {
         if (allowDebug) {
             return Optional.empty();
@@ -75,6 +68,10 @@ public final class RuntimeGuard {
     }
 
     private static Optional<String> checkJvmArguments(boolean allowDebug, boolean allowJavaAgents) {
+        if (!allowDebug && Boolean.getBoolean("modrinth.debugAgent")) {
+            return Optional.of("Modo de volcado de clases de depuración detectado en los argumentos de Java.");
+        }
+
         List<String> args;
         try {
             args = ManagementFactory.getRuntimeMXBean().getInputArguments();
@@ -84,23 +81,128 @@ public final class RuntimeGuard {
 
         for (String raw : args) {
             if (raw == null) continue;
-            String lower = raw.toLowerCase(Locale.ROOT).trim();
+            String trimmed = raw.trim();
+            String lower = trimmed.toLowerCase(Locale.ROOT);
 
             if (!allowDebug) {
                 if (lower.startsWith("-agentlib:jdwp")
                         || lower.startsWith("-xrunjdwp")
                         || lower.equals("-xdebug")
                         || lower.startsWith("-agentlib:hprof")
-                        || lower.startsWith("-agentpath:")) {
+                        || lower.startsWith("-agentpath:")
+                        || lower.equals("-dmodrinth.debugagent=true")) {
                     return Optional.of("Entorno de depuración o inspección nativa detectado en los argumentos de Java.");
                 }
             }
 
             if (!allowJavaAgents && lower.startsWith("-javaagent:")) {
-                return Optional.of("Se detectó un agente JVM externo (-javaagent) no permitido en esta instancia.");
+                if (!isVerifiedModrinthLauncherAgent(trimmed, allowDebug)) {
+                    GuardLog.debug("Agente JVM bloqueado por política de instancia.");
+                    return Optional.of("Se detectó un agente JVM externo (-javaagent) no permitido en esta instancia.");
+                }
             }
         }
         return Optional.empty();
+    }
+
+    static boolean isVerifiedModrinthLauncherAgent(String rawArg, boolean allowDebug) {
+        if (!allowDebug && Boolean.getBoolean("modrinth.debugAgent")) {
+            return false;
+        }
+        String mainCmd = System.getProperty("sun.java.command", "").trim();
+        if (!mainCmd.startsWith(THESEUS_MAIN_CLASS)) {
+            return false;
+        }
+        int colon = rawArg.indexOf(':');
+        if (colon < 0 || colon + 1 >= rawArg.length()) {
+            return false;
+        }
+        String spec = rawArg.substring(colon + 1).trim();
+        if (spec.length() >= 2 && spec.startsWith("\"") && spec.endsWith("\"")) {
+            spec = spec.substring(1, spec.length() - 1).trim();
+        }
+        if (!spec.toLowerCase(Locale.ROOT).endsWith(".jar")) {
+            return false;
+        }
+        try {
+            Path jarPath = Path.of(spec);
+            return isVerifiedModrinthTheseusJar(jarPath);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    static boolean isVerifiedModrinthTheseusJar(Path jarPath) {
+        if (jarPath == null || !Files.isRegularFile(jarPath) || !Files.isReadable(jarPath)) {
+            return false;
+        }
+        Path fileNamePath = jarPath.getFileName();
+        if (fileNamePath == null) {
+            return false;
+        }
+        String fileName = fileNamePath.toString().toLowerCase(Locale.ROOT);
+        if (!THESEUS_JAR_NAME.matcher(fileName).matches()) {
+            return false;
+        }
+        try {
+            long size = Files.size(jarPath);
+            if (size <= 0 || size > MAX_THESEUS_JAR_BYTES) {
+                return false;
+            }
+            try (ZipFile zip = new ZipFile(jarPath.toFile())) {
+                ZipEntry manifestEntry = zip.getEntry("META-INF/MANIFEST.MF");
+                if (manifestEntry == null) {
+                    return false;
+                }
+                Manifest manifest;
+                try (InputStream in = zip.getInputStream(manifestEntry)) {
+                    manifest = new Manifest(in);
+                }
+                Attributes mainAttrs = manifest.getMainAttributes();
+                String premain = mainAttrs.getValue("Premain-Class");
+                if (!THESEUS_PREMAIN_CLASS.equals(premain)) {
+                    return false;
+                }
+                String agentClass = mainAttrs.getValue("Agent-Class");
+                if (agentClass != null && !agentClass.isBlank()) {
+                    return false;
+                }
+                if ("true".equalsIgnoreCase(mainAttrs.getValue("Can-Retransform-Classes"))
+                        || "true".equalsIgnoreCase(mainAttrs.getValue("Can-Redefine-Classes"))) {
+                    return false;
+                }
+
+                boolean hasMainLaunch = false;
+                boolean hasAgentClass = false;
+                int entries = 0;
+                Enumeration<? extends ZipEntry> en = zip.entries();
+                while (en.hasMoreElements()) {
+                    entries++;
+                    if (entries > MAX_THESEUS_JAR_ENTRIES) {
+                        return false;
+                    }
+                    ZipEntry ze = en.nextElement();
+                    String name = ze.getName();
+                    if (!name.endsWith(".class")) {
+                        continue;
+                    }
+                    if ("module-info.class".equals(name) || name.endsWith("/module-info.class")) {
+                        continue;
+                    }
+                    if (!name.startsWith("com/modrinth/theseus/")) {
+                        return false;
+                    }
+                    if ("com/modrinth/theseus/MinecraftLaunch.class".equals(name)) {
+                        hasMainLaunch = true;
+                    } else if ("com/modrinth/theseus/agent/TheseusAgent.class".equals(name)) {
+                        hasAgentClass = true;
+                    }
+                }
+                return hasMainLaunch && hasAgentClass;
+            }
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static Optional<String> checkDebuggerThreads() {
@@ -139,9 +241,6 @@ public final class RuntimeGuard {
         return Optional.empty();
     }
 
-    /**
-     * Calcula el SHA-256 del propio archivo JAR de XplixGuard para auto-integridad.
-     */
     public static String computeSelfSha256() {
         try {
             CodeSource cs = RuntimeGuard.class.getProtectionDomain().getCodeSource();
@@ -150,10 +249,10 @@ public final class RuntimeGuard {
             }
             URL loc = cs.getLocation();
             URI uri = loc.toURI();
-            if (!"file".equalsIgnoreCase(uri.getScheme())) {
+            Path selfPath = resolveCodeSourcePath(uri);
+            if (selfPath == null) {
                 return "virtual";
             }
-            Path selfPath = Path.of(uri);
             if (!Files.isRegularFile(selfPath)) {
                 return "dev-classes";
             }
@@ -171,10 +270,29 @@ public final class RuntimeGuard {
         }
     }
 
-    /**
-     * Genera un fingerprint estable e irreversible (SHA-256 con sal de instancia)
-     * sin transmitir jamás nombres de usuario, rutas locales ni identificadores en claro.
-     */
+    private static Path resolveCodeSourcePath(URI uri) {
+        String scheme = uri.getScheme();
+        if ("file".equalsIgnoreCase(scheme)) {
+            return Path.of(uri);
+        }
+        if ("union".equalsIgnoreCase(scheme)) {
+            String ssp = uri.getSchemeSpecificPart();
+            if (ssp == null || ssp.isBlank()) return null;
+            int bang = ssp.indexOf("!/");
+            if (bang >= 0) ssp = ssp.substring(0, bang);
+            int hash = ssp.lastIndexOf('#');
+            if (hash >= 0) ssp = ssp.substring(0, hash);
+            if (ssp.startsWith("file:")) {
+                return Path.of(URI.create(ssp));
+            }
+            if (ssp.length() >= 3 && ssp.charAt(0) == '/' && ssp.charAt(2) == ':') {
+                ssp = ssp.substring(1);
+            }
+            return Path.of(ssp);
+        }
+        return null;
+    }
+
     public static String computeDeviceFingerprint(String packCode) {
         StringBuilder raw = new StringBuilder(256);
         raw.append("xpg-fp-v1:").append(packCode == null ? "" : packCode);
@@ -182,7 +300,6 @@ public final class RuntimeGuard {
         raw.append("|arch=").append(System.getProperty("os.arch", ""));
         raw.append("|cpus=").append(Runtime.getRuntime().availableProcessors());
 
-        // Señales estables del host (hasheadas en un solo sentido)
         String machineId = readFirstNonBlank(Path.of("/etc/machine-id"), Path.of("/var/lib/dbus/machine-id"));
         if (machineId != null) {
             raw.append("|mid=").append(machineId);
@@ -213,11 +330,6 @@ public final class RuntimeGuard {
         return null;
     }
 
-    /**
-     * Resuelve el Proof-of-Work liviano del protocolo v2:
-     * busca un entero {@code powNonce} tal que {@code SHA-256(nonce + ":" + powNonce)}
-     * comience con al menos {@code difficultyBits} bits en cero.
-     */
     public static long solveProofOfWork(String nonce, int difficultyBits) {
         int diff = Math.max(0, Math.min(24, difficultyBits));
         if (diff == 0) return 0L;

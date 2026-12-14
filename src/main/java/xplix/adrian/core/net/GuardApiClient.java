@@ -27,16 +27,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/**
- * Cliente HTTP del protocolo v2 de XplixGuard (CAPA A + CAPA B):
- * <ul>
- *   <li>Desafío de un solo uso ({@code POST /api/v2/challenge}) + Proof-of-Work SHA-256.</li>
- *   <li>Atestación HMAC-SHA256 con {@code pack_token} local: el token jamás viaja en claro por la red.</li>
- *   <li>Intercambio efímero ECDH P-256 + HKDF-SHA256 y verificación Ed25519.</li>
- *   <li>Descarga streaming cifrada {@code XPG1} (AES-256-GCM) directa a RAM + SHA-512 estricto.</li>
- *   <li>Verificación de login para el servidor de Minecraft ({@code POST /api/v2/verify-login}).</li>
- * </ul>
- */
 public final class GuardApiClient {
     private static final int PROTOCOL_VERSION = 2;
     private static final long MAX_MANIFEST_CLOCK_SKEW_SECONDS = 15 * 60;
@@ -62,7 +52,6 @@ public final class GuardApiClient {
             String clientSha256
     ) throws GuardApiException {
         try {
-            // Paso 1: Solicitar desafío de un solo uso
             JsonObject chReqBody = new JsonObject();
             chReqBody.addProperty("pack_code", config.packCode());
 
@@ -120,7 +109,6 @@ public final class GuardApiClient {
                 }
             }
 
-            // Paso 2: Resolver Proof-of-Work + generar par ECDH + calcular prueba HMAC (pack_token nunca viaja en red)
             long powNonce = RuntimeGuard.solveProofOfWork(nonce, difficulty);
             KeyPair clientKeyPair = GuardCrypto.generateEcdhKeyPair();
             String clientPubB64 = GuardCrypto.encodePublicKeyBase64(clientKeyPair.getPublic());
@@ -421,9 +409,18 @@ public final class GuardApiClient {
         } catch (GuardApiException e) {
             GuardCrypto.wipe(decrypted);
             throw e;
+        } catch (javax.crypto.AEADBadTagException e) {
+            GuardCrypto.wipe(decrypted);
+            String detail = e.getMessage() != null && !e.getMessage().isBlank() ? e.getMessage() : "autenticación AEAD fallida";
+            throw new GuardApiException(true, "Error descifrando mod protegido (" + detail + ").", e);
         } catch (GeneralSecurityException e) {
             GuardCrypto.wipe(decrypted);
-            throw new GuardApiException(true, "Error descifrando mod protegido (autenticación AEAD fallida).", e);
+            String detail = e.getMessage() != null && !e.getMessage().isBlank() ? e.getMessage() : "formato XPG1 inválido";
+            throw new GuardApiException(true, "Error de integridad XPG1: " + detail, e);
+        } catch (java.io.EOFException e) {
+            GuardCrypto.wipe(decrypted);
+            String detail = e.getMessage() != null && !e.getMessage().isBlank() ? e.getMessage() : "flujo interrumpido";
+            throw new GuardApiException(false, "La descarga cifrada del mod se cortó antes de terminar (" + detail + ").", e);
         } catch (InterruptedException e) {
             GuardCrypto.wipe(decrypted);
             Thread.currentThread().interrupt();
@@ -516,9 +513,6 @@ public final class GuardApiClient {
         }
     }
 
-    /**
-     * Llamado exclusivamente desde el servidor de Minecraft durante el login de un jugador.
-     */
     public static ServerLoginVerifyResult verifyServerLogin(
             ServerGuardConfig config,
             String sessionId,

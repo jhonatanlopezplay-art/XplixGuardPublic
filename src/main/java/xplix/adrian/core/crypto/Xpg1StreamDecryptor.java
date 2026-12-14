@@ -1,5 +1,6 @@
 package xplix.adrian.core.crypto;
 
+import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
@@ -30,7 +31,11 @@ public final class Xpg1StreamDecryptor {
         DataInputStream din = new DataInputStream(input);
 
         byte[] magic = new byte[4];
-        din.readFully(magic);
+        try {
+            din.readFully(magic);
+        } catch (EOFException eof) {
+            throw new EOFException("Respuesta XPG1 vacía o cortada al leer cabecera.");
+        }
         for (int i = 0; i < 4; i++) {
             if (magic[i] != MAGIC[i]) {
                 throw new GeneralSecurityException("Cabecera XPG1 inválida (magic no coincide).");
@@ -61,21 +66,30 @@ public final class Xpg1StreamDecryptor {
                 try {
                     encryptedLen = din.readInt();
                 } catch (EOFException eof) {
-                    throw new GeneralSecurityException("Flujo XPG1 truncado antes del bloque final.", eof);
+                    throw new EOFException("Flujo XPG1 truncado antes del bloque final (bloque #" + chunkIndex + ").");
                 }
 
                 if (encryptedLen <= GCM_TAG_BYTES || encryptedLen > chunkSize + GCM_TAG_BYTES) {
-                    throw new GeneralSecurityException("Longitud de bloque XPG1 inválida: " + encryptedLen);
+                    throw new GeneralSecurityException("Longitud de bloque XPG1 inválida en bloque #" + chunkIndex + ": " + encryptedLen);
                 }
 
-                int chunkFlags = din.readUnsignedByte();
+                int chunkFlags;
+                try {
+                    chunkFlags = din.readUnsignedByte();
+                } catch (EOFException eof) {
+                    throw new EOFException("Flujo XPG1 truncado al leer flag del bloque #" + chunkIndex + ".");
+                }
                 if (chunkFlags != 0x00 && chunkFlags != 0x01) {
-                    throw new GeneralSecurityException("Flag de bloque XPG1 inválido: " + chunkFlags);
+                    throw new GeneralSecurityException("Flag de bloque XPG1 inválido en bloque #" + chunkIndex + ": " + chunkFlags);
                 }
                 boolean isFinal = (chunkFlags == 0x01);
 
                 byte[] encryptedChunk = new byte[encryptedLen];
-                din.readFully(encryptedChunk);
+                try {
+                    din.readFully(encryptedChunk);
+                } catch (EOFException eof) {
+                    throw new EOFException("Flujo XPG1 truncado dentro del bloque #" + chunkIndex + ".");
+                }
 
                 byte[] nonce = buildChunkNonce(baseNonce, chunkIndex);
                 byte[] aad = buildChunkAad(instanceId, sessionId, modId, chunkIndex, isFinal);
@@ -92,6 +106,8 @@ public final class Xpg1StreamDecryptor {
                     }
 
                     output.write(plainChunk);
+                } catch (AEADBadTagException tagEx) {
+                    throw new AEADBadTagException("Etiqueta GCM inválida en bloque #" + chunkIndex + ".");
                 } finally {
                     GuardCrypto.wipe(encryptedChunk, nonce, plainChunk);
                 }
@@ -99,7 +115,6 @@ public final class Xpg1StreamDecryptor {
                 chunkIndex++;
                 sawFinal = isFinal;
             }
-
 
             if (din.read() != -1) {
                 throw new GeneralSecurityException("Datos inesperados después del bloque final XPG1.");

@@ -18,10 +18,6 @@ import xplix.adrian.core.ui.GuardSplashScreen;
 import java.awt.Color;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * Dibuja un badge discreto de estado protegido en el menú principal y muestra
- * un Toast nativo de bienvenida la primera vez que se verifica la sesión (CAPA C).
- */
 @Mixin(TitleScreen.class)
 public abstract class TitleScreenMixin {
     @Unique
@@ -70,14 +66,12 @@ public abstract class TitleScreenMixin {
         int x = context.getScaledWindowWidth() - pillW - 8;
         int y = 8;
 
-        // Fondo glass oscuro + borde sutil + acento izquierdo + punto verde de estado
         context.fill(x, y, x + pillW, y + pillH, 0xCC0B101E);
         context.fill(x, y, x + 2, y + pillH, accentArgb);
         context.fill(x, y, x + pillW, y + 1, 0x26FFFFFF);
         context.fill(x, y + pillH - 1, x + pillW, y + pillH, 0x26FFFFFF);
         context.fill(x + pillW - 1, y, x + pillW, y + pillH, 0x26FFFFFF);
 
-        // Punto verde activo
         context.fill(x + 8, y + 6, x + 13, y + 11, 0xFF10B981);
 
         context.drawTextWithShadow(tr, Text.literal(badgeText), x + 18, y + 5, 0xFFE2E8F0);
