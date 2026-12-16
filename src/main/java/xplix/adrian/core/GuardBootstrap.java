@@ -240,7 +240,7 @@ public final class GuardBootstrap {
                                 ? GuardApiClient.downloadProtectedModBytes(session, mod)
                                 : GuardApiClient.downloadPublicModBytes(mod);
                         long bytesNow = totalBytesDownloaded.addAndGet(jarBytes.length);
-                        List<Path> paths = InMemoryModVault.mountJarBytes(jarBytes);
+                        List<Path> paths = InMemoryModVault.mountJarBytes(jarBytes, true);
 
                         int done = completedCount.incrementAndGet();
                         int pct = 35 + Math.round((done * 62f) / totalMods);
@@ -275,6 +275,15 @@ public final class GuardBootstrap {
                             config, session, manifest, List.of(), msg, false
                     );
                 }
+            }
+
+            try {
+                mounted.addAll(InMemoryModVault.resolvePendingForgeJarJars(loaderName));
+            } catch (IOException e) {
+                InMemoryModVault.wipeAndReset();
+                String msg = "Error resolviendo dependencias anidadas (JarJar) en memoria.";
+                GuardLog.error(msg);
+                return new BootstrapResult(Status.FAILED_FATAL, config, session, manifest, List.of(), msg, false);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

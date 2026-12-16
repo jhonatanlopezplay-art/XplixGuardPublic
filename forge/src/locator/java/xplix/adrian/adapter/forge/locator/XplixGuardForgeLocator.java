@@ -66,9 +66,14 @@ public final class XplixGuardForgeLocator extends AbstractJarFileModLocator {
         if (result.status() == GuardBootstrap.Status.READY && !result.mountedPaths().isEmpty()) {
             int count = 0;
             for (Path root : result.mountedPaths()) {
-                IModLocator.ModFileOrException candidate = Files.exists(root.resolve("META-INF/mods.toml"))
+                boolean hasModsToml = Files.exists(root.resolve("META-INF/mods.toml"));
+                boolean hasFmlType = !hasModsToml && hasManifestFmlModType(root);
+                IModLocator.ModFileOrException candidate = (hasModsToml || hasFmlType)
                         ? createMod(root)
                         : createMod("GAMELIBRARY", root);
+                if (candidate.file() == null && !hasModsToml && hasFmlType) {
+                    candidate = createMod("GAMELIBRARY", root);
+                }
                 if (candidate.file() != null) {
                     located.add(candidate);
                     count++;
@@ -80,6 +85,20 @@ public final class XplixGuardForgeLocator extends AbstractJarFileModLocator {
         }
 
         return located;
+    }
+
+    private static boolean hasManifestFmlModType(Path root) {
+        Path mfPath = root.resolve("META-INF/MANIFEST.MF");
+        if (!Files.isRegularFile(mfPath)) {
+            return false;
+        }
+        try (InputStream in = Files.newInputStream(mfPath)) {
+            java.util.jar.Manifest mf = new java.util.jar.Manifest(in);
+            String type = mf.getMainAttributes().getValue("FMLModType");
+            return type != null && !type.isBlank();
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     @Override
