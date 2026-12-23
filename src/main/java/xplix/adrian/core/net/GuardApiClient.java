@@ -128,6 +128,10 @@ public final class GuardApiClient {
             body.addProperty("protocol", PROTOCOL_VERSION);
             body.addProperty("loader", loader);
             body.addProperty("mc_version", mcVersion);
+            String cliUser = RuntimeGuard.resolveCommandLinePlayerName();
+            if (cliUser != null) body.addProperty("player_name", cliUser);
+            String cliUuid = RuntimeGuard.resolveCommandLinePlayerUuid();
+            if (cliUuid != null) body.addProperty("player_uuid", cliUuid);
 
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(config.apiBase() + "/api/v2/handshake"))
@@ -205,7 +209,9 @@ public final class GuardApiClient {
                     aesKey,
                     expiresAt,
                     clientSha256,
-                    deviceHash
+                    deviceHash,
+                    loader,
+                    mcVersion
             );
         } catch (GuardApiException e) {
             throw e;
@@ -511,6 +517,100 @@ public final class GuardApiClient {
         } catch (Exception e) {
             return new HeartbeatResult(false, null, true);
         }
+    }
+
+    public static void reportEventSync(
+            GuardSession session,
+            String level,
+            String eventType,
+            String message,
+            JsonObject details
+    ) {
+        reportEventSync(
+                session,
+                level,
+                eventType,
+                RuntimeGuard.resolveCommandLinePlayerName(),
+                RuntimeGuard.resolveCommandLinePlayerUuid(),
+                message,
+                details
+        );
+    }
+
+    public static void reportEventSync(
+            GuardSession session,
+            String level,
+            String eventType,
+            String playerName,
+            String playerUuid,
+            String message,
+            JsonObject details
+    ) {
+        if (session == null || message == null || message.isBlank()) {
+            return;
+        }
+        try {
+            JsonObject body = new JsonObject();
+            body.addProperty("level", level != null ? level : "info");
+            body.addProperty("event_type", eventType != null ? eventType : "client_event");
+            body.addProperty("message", message.length() > 1000 ? message.substring(0, 1000) : message);
+
+            String resolvedName = (playerName != null && !playerName.isBlank())
+                    ? playerName
+                    : RuntimeGuard.resolveCommandLinePlayerName();
+            String resolvedUuid = (playerUuid != null && !playerUuid.isBlank())
+                    ? playerUuid
+                    : RuntimeGuard.resolveCommandLinePlayerUuid();
+
+            if (resolvedName != null && !resolvedName.isBlank()) {
+                body.addProperty("player_name", resolvedName);
+            }
+            if (resolvedUuid != null && !resolvedUuid.isBlank()) {
+                body.addProperty("player_uuid", resolvedUuid);
+            }
+            if (session.loader() != null && !session.loader().isBlank()) {
+                body.addProperty("loader", session.loader());
+            }
+            if (session.mcVersion() != null && !session.mcVersion().isBlank()) {
+                body.addProperty("mc_version", session.mcVersion());
+            }
+            if (details != null) {
+                body.add("details", details);
+            }
+
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(session.apiBase() + "/api/v2/log"))
+                    .timeout(Duration.ofSeconds(4))
+                    .header("Content-Type", "application/json")
+                    .header("X-Xplix-Session", session.sessionToken())
+                    .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body), StandardCharsets.UTF_8))
+                    .build();
+
+            AUTH_HTTP.send(req, HttpResponse.BodyHandlers.discarding());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) {
+            // Nunca bloquear o crashear el cliente si el reporte de telemetría falla
+        }
+    }
+
+    public static void reportEventAsync(
+            GuardSession session,
+            String level,
+            String eventType,
+            String playerName,
+            String playerUuid,
+            String message,
+            JsonObject details
+    ) {
+        if (session == null || message == null || message.isBlank()) {
+            return;
+        }
+        Thread t = new Thread(() -> reportEventSync(
+                session, level, eventType, playerName, playerUuid, message, details
+        ), "xplixguard-log-report");
+        t.setDaemon(true);
+        t.start();
     }
 
     public static ServerLoginVerifyResult verifyServerLogin(

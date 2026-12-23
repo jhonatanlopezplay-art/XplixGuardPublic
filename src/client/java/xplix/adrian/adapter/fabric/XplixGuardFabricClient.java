@@ -1,5 +1,7 @@
 package xplix.adrian.adapter.fabric;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.networking.v1.ClientLoginNetworking;
 import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
@@ -67,8 +69,10 @@ public final class XplixGuardFabricClient implements ClientModInitializer {
                     .orElse("unknown");
             result = GuardBootstrap.runPreload(gameDir, "fabric", mcVersion);
             if (result.status() == GuardBootstrap.Status.READY && !result.mountedPaths().isEmpty()) {
+                String msg = "PreloadingTricks no interceptó el arranque. Verificá que PreloadingTricks esté instalado correctamente.";
+                GuardApiClient.reportEventSync(result.session(), "error", "startup_error", resolvePlayerName(), resolvePlayerUuid(), msg, null);
                 failStartup(
-                        "PreloadingTricks no interceptó el arranque. Verificá que PreloadingTricks esté instalado correctamente.",
+                        msg,
                         result.manifest() != null ? result.manifest().branding() : null,
                         false
                 );
@@ -123,12 +127,27 @@ public final class XplixGuardFabricClient implements ClientModInitializer {
                         manifest.allowJavaAgents()
                 );
                 if (envViolation.isPresent()) {
+                    GuardApiClient.reportEventSync(
+                            session, "security", "runtime_tamper",
+                            resolvePlayerName(), resolvePlayerUuid(),
+                            envViolation.get(), null
+                    );
                     failStartup(envViolation.get(), manifest.branding(), false);
                     return;
                 }
 
-                verifyModListOrFail(manifest.branding());
-                syncResources(manifest);
+                if (!verifyModListOrFail(session, manifest.branding())) {
+                    return;
+                }
+                JsonObject readyDetails = new JsonObject();
+                readyDetails.addProperty("mods_count", manifest.mods() != null ? manifest.mods().size() : 0);
+                GuardApiClient.reportEventAsync(
+                        session, "info", "client_ready",
+                        resolvePlayerName(), resolvePlayerUuid(),
+                        "Cliente Fabric verificado correctamente (" + (manifest.mods() != null ? manifest.mods().size() : 0) + " mods en RAM).",
+                        readyDetails
+                );
+                syncResources(session, manifest);
                 startWatchdogAndHeartbeat(session, manifest);
             }
         }
@@ -193,27 +212,105 @@ public final class XplixGuardFabricClient implements ClientModInitializer {
     }
 
     private Optional<ModContainer> findUnauthorizedMod() {
-        for (ModContainer mod : FabricLoader.getInstance().getAllMods()) {
-            if (!isAuthorized(mod)) {
-                return Optional.of(mod);
-            }
-        }
-        return Optional.empty();
+        List<ModContainer> all = findAllUnauthorizedMods();
+        return all.isEmpty() ? Optional.empty() : Optional.of(all.get(0));
     }
 
-    private void verifyModListOrFail(GuardManifest.BrandingInfo branding) {
-        Optional<ModContainer> bad = findUnauthorizedMod();
-        if (bad.isPresent()) {
-            ModContainer mod = bad.get();
+    private List<ModContainer> findAllUnauthorizedMods() {
+        List<ModContainer> bad = new ArrayList<>();
+        for (ModContainer mod : FabricLoader.getInstance().getAllMods()) {
+            if (!isAuthorized(mod)) {
+                bad.add(mod);
+            }
+        }
+        return bad;
+    }
+
+    private JsonObject buildUnauthorizedModsDetails(List<ModContainer> mods) {
+        JsonObject details = new JsonObject();
+        details.addProperty("count", mods.size());
+        JsonArray arr = new JsonArray();
+        int limit = Math.min(20, mods.size());
+        for (int i = 0; i < limit; i++) {
+            ModContainer m = mods.get(i);
+            JsonObject item = new JsonObject();
+            item.addProperty("id", m.getMetadata().getId());
+            item.addProperty("name", m.getMetadata().getName());
+            item.addProperty("version", m.getMetadata().getVersion().getFriendlyString());
+            if (m.getOrigin().getKind() == ModOrigin.Kind.PATH && !m.getOrigin().getPaths().isEmpty()) {
+                Path p = m.getOrigin().getPaths().get(0);
+                item.addProperty("file", p.getFileName() != null ? p.getFileName().toString() : p.toString());
+            }
+            arr.add(item);
+        }
+        details.add("mods", arr);
+        return details;
+    }
+
+    private String summarizeUnauthorizedMods(List<ModContainer> mods) {
+        if (mods.size() == 1) {
+            ModContainer m = mods.get(0);
+            return "Mod no autorizado detectado: \"" + m.getMetadata().getName() + "\" (" + m.getMetadata().getId() + ").";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(mods.size()).append(" mods no autorizados detectados: ");
+        int limit = Math.min(5, mods.size());
+        for (int i = 0; i < limit; i++) {
+            if (i > 0) sb.append(", ");
+            ModContainer m = mods.get(i);
+            sb.append('"').append(m.getMetadata().getName()).append("\" (").append(m.getMetadata().getId()).append(')');
+        }
+        if (mods.size() > limit) sb.append(" y ").append(mods.size() - limit).append(" más");
+        sb.append('.');
+        return sb.toString();
+    }
+
+    private boolean verifyModListOrFail(GuardSession session, GuardManifest.BrandingInfo branding) {
+        List<ModContainer> badList = findAllUnauthorizedMods();
+        if (!badList.isEmpty()) {
+            ModContainer mod = badList.get(0);
+            GuardApiClient.reportEventSync(
+                    session,
+                    "security",
+                    "unauthorized_mod",
+                    resolvePlayerName(),
+                    resolvePlayerUuid(),
+                    summarizeUnauthorizedMods(badList),
+                    buildUnauthorizedModsDetails(badList)
+            );
             failStartup(
                     "Mod no autorizado detectado:\n\"" + mod.getMetadata().getName() + "\" (" + mod.getMetadata().getId() + ").\n\n"
                             + "Sacalo de tu carpeta de mods y volvé a abrir el juego.",
                     branding,
                     true
             );
-            return;
+            return false;
         }
         GuardLog.info("Lista de mods verificada correctamente contra la bóveda en memoria.");
+        return true;
+    }
+
+    private String resolvePlayerName() {
+        try {
+            MinecraftClient mc = MinecraftClient.getInstance();
+            if (mc != null && mc.getSession() != null) {
+                String name = mc.getSession().getUsername();
+                if (name != null && !name.isBlank()) return name;
+            }
+        } catch (Throwable ignored) {
+        }
+        return RuntimeGuard.resolveCommandLinePlayerName();
+    }
+
+    private String resolvePlayerUuid() {
+        try {
+            MinecraftClient mc = MinecraftClient.getInstance();
+            if (mc != null && mc.getSession() != null && mc.getSession().getUuidOrNull() != null) {
+                return mc.getSession().getUuidOrNull().toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        return RuntimeGuard.resolveCommandLinePlayerUuid();
     }
 
     private boolean isAuthorized(ModContainer mod) {
@@ -234,7 +331,7 @@ public final class XplixGuardFabricClient implements ClientModInitializer {
         return false;
     }
 
-    private void syncResources(GuardManifest manifest) {
+    private void syncResources(GuardSession session, GuardManifest manifest) {
         GuardManifest.ResourcesInfo resources = manifest.resources();
         if (resources == null || resources.zipUrl() == null || resources.zipUrl().isBlank()) {
             return;
@@ -300,6 +397,15 @@ public final class XplixGuardFabricClient implements ClientModInitializer {
                 }
             } catch (Exception e) {
                 GuardLog.warn("No se pudieron sincronizar los resourcepacks.");
+                JsonObject details = new JsonObject();
+                details.addProperty("exception", e.getClass().getSimpleName());
+                if (e.getMessage() != null) details.addProperty("cause", e.getMessage());
+                GuardApiClient.reportEventAsync(
+                        session, "warn", "resource_sync_error",
+                        resolvePlayerName(), resolvePlayerUuid(),
+                        "No se pudieron sincronizar los resourcepacks del cliente.",
+                        details
+                );
             } finally {
                 exec.shutdown();
             }
@@ -325,14 +431,25 @@ public final class XplixGuardFabricClient implements ClientModInitializer {
             Optional<String> tamper = RuntimeGuard.inspectRuntimeTampering(manifest.allowDebug());
             if (tamper.isPresent()) {
                 scheduler.shutdown();
+                GuardApiClient.reportEventSync(
+                        session, "security", "runtime_tamper",
+                        resolvePlayerName(), resolvePlayerUuid(),
+                        tamper.get(), null
+                );
                 triggerInGameAlert("Integridad comprometida", tamper.get(), manifest.branding(), true);
                 return;
             }
 
-            Optional<ModContainer> unauthorized = findUnauthorizedMod();
-            if (unauthorized.isPresent()) {
+            List<ModContainer> unauthorizedList = findAllUnauthorizedMods();
+            if (!unauthorizedList.isEmpty()) {
                 scheduler.shutdown();
-                ModContainer mod = unauthorized.get();
+                ModContainer mod = unauthorizedList.get(0);
+                GuardApiClient.reportEventSync(
+                        session, "security", "unauthorized_mod",
+                        resolvePlayerName(), resolvePlayerUuid(),
+                        "Alteración en ejecución — " + summarizeUnauthorizedMods(unauthorizedList),
+                        buildUnauthorizedModsDetails(unauthorizedList)
+                );
                 triggerInGameAlert(
                         "Mod no autorizado detectado",
                         "Alteración de mods detectada en ejecución: \"" + mod.getMetadata().getName() + "\".",

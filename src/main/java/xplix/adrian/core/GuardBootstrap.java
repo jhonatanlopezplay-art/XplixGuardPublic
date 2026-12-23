@@ -203,6 +203,7 @@ public final class GuardBootstrap {
         if (envViolation.isPresent()) {
             String msg = envViolation.get();
             GuardLog.error(msg);
+            GuardApiClient.reportEventSync(session, "security", "runtime_tamper", msg, null);
             return new BootstrapResult(Status.FAILED_FATAL, config, session, manifest, List.of(), msg, false);
         }
 
@@ -270,6 +271,12 @@ public final class GuardBootstrap {
                     boolean fatal = !(cause instanceof GuardApiClient.GuardApiException apiEx) || apiEx.isFatal();
                     InMemoryModVault.wipeAndReset();
                     GuardLog.error(msg);
+                    com.google.gson.JsonObject details = new com.google.gson.JsonObject();
+                    details.addProperty("fatal", fatal);
+                    if (cause != null) {
+                        details.addProperty("exception", cause.getClass().getSimpleName());
+                    }
+                    GuardApiClient.reportEventSync(session, "error", "preload_error", msg, details);
                     return new BootstrapResult(
                             fatal ? Status.FAILED_FATAL : Status.FAILED_NETWORK,
                             config, session, manifest, List.of(), msg, false
@@ -283,6 +290,10 @@ public final class GuardBootstrap {
                 InMemoryModVault.wipeAndReset();
                 String msg = "Error resolviendo dependencias anidadas (JarJar) en memoria.";
                 GuardLog.error(msg);
+                com.google.gson.JsonObject details = new com.google.gson.JsonObject();
+                details.addProperty("exception", e.getClass().getSimpleName());
+                if (e.getMessage() != null) details.addProperty("cause", e.getMessage());
+                GuardApiClient.reportEventSync(session, "error", "preload_error", msg, details);
                 return new BootstrapResult(Status.FAILED_FATAL, config, session, manifest, List.of(), msg, false);
             }
         } catch (InterruptedException e) {

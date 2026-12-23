@@ -1,5 +1,7 @@
 package xplix.adrian.adapter.neoforge.runtime;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -67,8 +69,10 @@ public final class XplixGuardNeoForgeClient {
             Path gameDir = FMLPaths.GAMEDIR.get();
             result = GuardBootstrap.runPreload(gameDir, "neoforge", "1.21.1");
             if (result.status() == GuardBootstrap.Status.READY && !result.mountedPaths().isEmpty()) {
+                String msg = "XplixGuardNeoForgeLocator no interceptó el arranque de NeoForge. Verificá que el JAR esté en mods/.";
+                GuardApiClient.reportEventSync(result.session(), "error", "startup_error", resolvePlayerName(), resolvePlayerUuid(), msg, null);
                 failStartup(
-                        "XplixGuardNeoForgeLocator no interceptó el arranque de NeoForge. Verificá que el JAR esté en mods/.",
+                        msg,
                         result.manifest() != null ? result.manifest().branding() : null,
                         false
                 );
@@ -123,12 +127,27 @@ public final class XplixGuardNeoForgeClient {
                         manifest.allowJavaAgents()
                 );
                 if (envViolation.isPresent()) {
+                    GuardApiClient.reportEventSync(
+                            session, "security", "runtime_tamper",
+                            resolvePlayerName(), resolvePlayerUuid(),
+                            envViolation.get(), null
+                    );
                     failStartup(envViolation.get(), manifest.branding(), false);
                     return;
                 }
 
-                verifyModListOrFail(manifest.branding());
-                syncResources(manifest);
+                if (!verifyModListOrFail(session, manifest.branding())) {
+                    return;
+                }
+                JsonObject readyDetails = new JsonObject();
+                readyDetails.addProperty("mods_count", manifest.mods() != null ? manifest.mods().size() : 0);
+                GuardApiClient.reportEventAsync(
+                        session, "info", "client_ready",
+                        resolvePlayerName(), resolvePlayerUuid(),
+                        "Cliente NeoForge verificado correctamente (" + (manifest.mods() != null ? manifest.mods().size() : 0) + " mods en RAM).",
+                        readyDetails
+                );
+                syncResources(session, manifest);
                 startWatchdogAndHeartbeat(session, manifest);
             }
         }
@@ -189,16 +208,95 @@ public final class XplixGuardNeoForgeClient {
     }
 
     static Optional<IModInfo> findUnauthorizedMod() {
+        List<IModFileInfo> all = findAllUnauthorizedModFiles();
+        for (IModFileInfo fileInfo : all) {
+            if (!fileInfo.getMods().isEmpty()) {
+                return Optional.of(fileInfo.getMods().get(0));
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static List<IModFileInfo> findAllUnauthorizedModFiles() {
+        List<IModFileInfo> bad = new ArrayList<>();
         for (IModFileInfo fileInfo : ModList.get().getModFiles()) {
             IModFile modFile = fileInfo.getFile();
             if (isModFileAuthorized(fileInfo, modFile)) {
                 continue;
             }
             if (!fileInfo.getMods().isEmpty()) {
-                return Optional.of(fileInfo.getMods().get(0));
+                bad.add(fileInfo);
             }
         }
-        return Optional.empty();
+        return bad;
+    }
+
+    private static JsonObject buildUnauthorizedModsDetails(List<IModFileInfo> files) {
+        JsonObject details = new JsonObject();
+        JsonArray arr = new JsonArray();
+        int totalMods = 0;
+        for (IModFileInfo fileInfo : files) {
+            Path p = fileInfo.getFile() != null ? fileInfo.getFile().getFilePath() : null;
+            String fileName = (p != null && p.getFileName() != null) ? p.getFileName().toString() : null;
+            for (IModInfo m : fileInfo.getMods()) {
+                totalMods++;
+                if (arr.size() < 20) {
+                    JsonObject item = new JsonObject();
+                    item.addProperty("id", m.getModId());
+                    item.addProperty("name", m.getDisplayName());
+                    item.addProperty("version", m.getVersion().toString());
+                    if (fileName != null) item.addProperty("file", fileName);
+                    arr.add(item);
+                }
+            }
+        }
+        details.addProperty("count", totalMods);
+        details.add("mods", arr);
+        return details;
+    }
+
+    private static String summarizeUnauthorizedMods(List<IModFileInfo> files) {
+        List<IModInfo> mods = new ArrayList<>();
+        for (IModFileInfo f : files) mods.addAll(f.getMods());
+        if (mods.isEmpty()) return "Mod no autorizado detectado.";
+        if (mods.size() == 1) {
+            IModInfo m = mods.get(0);
+            return "Mod no autorizado detectado: \"" + m.getDisplayName() + "\" (" + m.getModId() + ").";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(mods.size()).append(" mods no autorizados detectados: ");
+        int limit = Math.min(5, mods.size());
+        for (int i = 0; i < limit; i++) {
+            if (i > 0) sb.append(", ");
+            IModInfo m = mods.get(i);
+            sb.append('"').append(m.getDisplayName()).append("\" (").append(m.getModId()).append(')');
+        }
+        if (mods.size() > limit) sb.append(" y ").append(mods.size() - limit).append(" más");
+        sb.append('.');
+        return sb.toString();
+    }
+
+    private static String resolvePlayerName() {
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.getUser() != null) {
+                String name = mc.getUser().getName();
+                if (name != null && !name.isBlank()) return name;
+            }
+        } catch (Throwable ignored) {
+        }
+        return RuntimeGuard.resolveCommandLinePlayerName();
+    }
+
+    private static String resolvePlayerUuid() {
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.getUser() != null && mc.getUser().getProfileId() != null) {
+                return mc.getUser().getProfileId().toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        return RuntimeGuard.resolveCommandLinePlayerUuid();
     }
 
     private static boolean isModFileAuthorized(IModFileInfo fileInfo, IModFile modFile) {
@@ -232,22 +330,32 @@ public final class XplixGuardNeoForgeClient {
         return false;
     }
 
-    private static void verifyModListOrFail(GuardManifest.BrandingInfo branding) {
-        Optional<IModInfo> bad = findUnauthorizedMod();
-        if (bad.isPresent()) {
-            IModInfo mod = bad.get();
+    private static boolean verifyModListOrFail(GuardSession session, GuardManifest.BrandingInfo branding) {
+        List<IModFileInfo> badFiles = findAllUnauthorizedModFiles();
+        if (!badFiles.isEmpty()) {
+            IModInfo mod = badFiles.get(0).getMods().get(0);
+            GuardApiClient.reportEventSync(
+                    session,
+                    "security",
+                    "unauthorized_mod",
+                    resolvePlayerName(),
+                    resolvePlayerUuid(),
+                    summarizeUnauthorizedMods(badFiles),
+                    buildUnauthorizedModsDetails(badFiles)
+            );
             failStartup(
                     "Mod no autorizado detectado:\n\"" + mod.getDisplayName() + "\" (" + mod.getModId() + ").\n\n"
                             + "Sacalo de tu carpeta de mods y volvé a abrir el juego.",
                     branding,
                     true
             );
-            return;
+            return false;
         }
         GuardLog.info("Lista de mods NeoForge verificada correctamente contra la bóveda en memoria.");
+        return true;
     }
 
-    private static void syncResources(GuardManifest manifest) {
+    private static void syncResources(GuardSession session, GuardManifest manifest) {
         GuardManifest.ResourcesInfo resources = manifest.resources();
         if (resources == null || resources.zipUrl() == null || resources.zipUrl().isBlank()) {
             return;
@@ -311,6 +419,15 @@ public final class XplixGuardNeoForgeClient {
                 }
             } catch (Exception e) {
                 GuardLog.warn("No se pudieron sincronizar los resourcepacks.");
+                JsonObject details = new JsonObject();
+                details.addProperty("exception", e.getClass().getSimpleName());
+                if (e.getMessage() != null) details.addProperty("cause", e.getMessage());
+                GuardApiClient.reportEventAsync(
+                        session, "warn", "resource_sync_error",
+                        resolvePlayerName(), resolvePlayerUuid(),
+                        "No se pudieron sincronizar los resourcepacks del cliente.",
+                        details
+                );
             } finally {
                 exec.shutdown();
             }
@@ -336,14 +453,25 @@ public final class XplixGuardNeoForgeClient {
             Optional<String> tamper = RuntimeGuard.inspectRuntimeTampering(manifest.allowDebug());
             if (tamper.isPresent()) {
                 scheduler.shutdown();
+                GuardApiClient.reportEventSync(
+                        session, "security", "runtime_tamper",
+                        resolvePlayerName(), resolvePlayerUuid(),
+                        tamper.get(), null
+                );
                 triggerInGameAlert("Integridad comprometida", tamper.get(), manifest.branding(), true);
                 return;
             }
 
-            Optional<IModInfo> unauthorized = findUnauthorizedMod();
-            if (unauthorized.isPresent()) {
+            List<IModFileInfo> unauthorizedFiles = findAllUnauthorizedModFiles();
+            if (!unauthorizedFiles.isEmpty()) {
                 scheduler.shutdown();
-                IModInfo mod = unauthorized.get();
+                IModInfo mod = unauthorizedFiles.get(0).getMods().get(0);
+                GuardApiClient.reportEventSync(
+                        session, "security", "unauthorized_mod",
+                        resolvePlayerName(), resolvePlayerUuid(),
+                        "Alteración en ejecución — " + summarizeUnauthorizedMods(unauthorizedFiles),
+                        buildUnauthorizedModsDetails(unauthorizedFiles)
+                );
                 triggerInGameAlert(
                         "Mod no autorizado detectado",
                         "Alteración de mods detectada en ejecución: \"" + mod.getDisplayName() + "\".",

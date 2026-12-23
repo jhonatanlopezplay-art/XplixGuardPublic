@@ -10,5 +10,7 @@ public record GuardSession(
         SecretKey aesKey,
         long expiresAtEpochSec,
         String clientSha256,
-        String deviceHash
+        String deviceHash,
+        String loader,
+        String mcVersion
 ) {}

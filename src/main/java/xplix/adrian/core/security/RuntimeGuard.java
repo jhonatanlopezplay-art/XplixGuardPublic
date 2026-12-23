@@ -367,4 +367,30 @@ public final class RuntimeGuard {
         }
         return true;
     }
+
+    public static String resolveCommandLinePlayerName() {
+        return parseCommandLineArg("--username");
+    }
+
+    public static String resolveCommandLinePlayerUuid() {
+        return parseCommandLineArg("--uuid");
+    }
+
+    private static String parseCommandLineArg(String flag) {
+        try {
+            String cmd = System.getProperty("sun.java.command", "");
+            if (cmd == null || cmd.isBlank()) return null;
+            String[] tokens = cmd.trim().split("\\s+");
+            for (int i = 0; i < tokens.length - 1; i++) {
+                if (flag.equals(tokens[i])) {
+                    String val = tokens[i + 1].trim();
+                    if (!val.isEmpty() && !val.startsWith("--")) {
+                        return val;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
 }
